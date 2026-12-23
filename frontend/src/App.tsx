@@ -83,6 +83,8 @@ export default function App() {
     const [activeTab, setActiveTab] = useState<'report' | 'metadata'>('report');
     const [copied, setCopied] = useState(false);
     const [deletingId, setDeletingId] = useState<number | null>(null);
+    const [rereviewingId, setRereviewingId] = useState<number | null>(null);
+    const [notice, setNotice] = useState('');
 
     // Capture ?token=... returned from GitHub OAuth callback
     useEffect(() => {
@@ -98,7 +100,6 @@ export default function App() {
     // Verify token & load current GitHub profile
     useEffect(() => {
         if (!token) {
-            
             setUser(null);
             return;
         }
@@ -311,6 +312,73 @@ export default function App() {
         }
     };
 
+    const handleRereview = async (review: PRReview) => {
+        if (!token || !user) {
+            handleLogin();
+            return;
+        }
+
+        setRereviewingId(review.id);
+        setError('');
+        setNotice('');
+        try {
+            const res = await fetch(`${API_BASE}/api/reviews/${review.id}/rereview`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (res.status === 401 || res.status === 403) {
+                const data = await res.json().catch(() => ({}));
+                throw new Error(data.detail || 'Re-review karne ki permission nahi hai.');
+            }
+            if (!res.ok) {
+                throw new Error('Re-review trigger fail hui.');
+            }
+            setNotice(
+                `Re-review queued for ${review.repo_name} PR #${review.pr_number}. 5–10 sec mein Refresh dabao.`
+            );
+            setTimeout(() => fetchDashboardData(false), 8000);
+        } catch (err) {
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : `PR #${review.pr_number} ka re-review start nahi ho paaya.`
+            );
+        } finally {
+            setRereviewingId(null);
+        }
+    };
+
+    const analytics = useMemo(() => {
+        const repoCounts = new Map<string, number>();
+        let approvedCount = 0;
+        let changesCount = 0;
+        let commentedCount = 0;
+
+        for (const r of reviews) {
+            repoCounts.set(r.repo_name, (repoCounts.get(r.repo_name) || 0) + 1);
+            const v = (r.verdict || '').toUpperCase();
+            if (v.includes('APPROVE')) approvedCount += 1;
+            else if (v.includes('REQUEST CHANGES')) changesCount += 1;
+            else commentedCount += 1;
+        }
+
+        const total = reviews.length || 1;
+        const topRepos = Array.from(repoCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 4);
+
+        return {
+            totalReviews: reviews.length,
+            approvedPct: Math.round((approvedCount / total) * 100),
+            changesPct: Math.round((changesCount / total) * 100),
+            commentedPct: Math.round((commentedCount / total) * 100),
+            approvedCount,
+            changesCount,
+            commentedCount,
+            topRepos,
+        };
+    }, [reviews]);
+
     const handleSelectReview = (review: PRReview) => {
         setSelectedReview(review);
         setActiveTab('report');
@@ -373,8 +441,9 @@ export default function App() {
                     <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
                         <div className="hidden items-center gap-2 rounded-full border border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-300 transition hover:border-slate-700 lg:flex">
                             <span
-                                className={`h-2 w-2 rounded-full ${error ? 'bg-rose-500' : 'animate-pulse bg-emerald-400'
-                                    }`}
+                                className={`h-2 w-2 rounded-full ${
+                                    error ? 'bg-rose-500' : 'animate-pulse bg-emerald-400'
+                                }`}
                             />
                             <span>
                                 {error
@@ -390,10 +459,11 @@ export default function App() {
                             onClick={() => fetchDashboardData(true)}
                             disabled={loading}
                             title="Refresh PR reviews & stats"
-                            className={`group inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-70 ${justSynced
+                            className={`group inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-200 active:scale-95 disabled:cursor-not-allowed disabled:opacity-70 ${
+                                justSynced
                                     ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300 shadow-lg shadow-emerald-500/10'
                                     : 'border-slate-700/90 bg-slate-900/90 text-slate-200 hover:-translate-y-0.5 hover:border-indigo-400/60 hover:bg-slate-800 hover:text-white hover:shadow-lg hover:shadow-indigo-500/15'
-                                }`}
+                            }`}
                         >
                             {justSynced ? (
                                 <>
@@ -403,8 +473,9 @@ export default function App() {
                             ) : (
                                 <>
                                     <RefreshCw
-                                        className={`h-3.5 w-3.5 transition-transform duration-300 ${loading ? 'animate-spin text-indigo-400' : 'group-hover:rotate-90'
-                                            }`}
+                                        className={`h-3.5 w-3.5 transition-transform duration-300 ${
+                                            loading ? 'animate-spin text-indigo-400' : 'group-hover:rotate-90'
+                                        }`}
                                     />
                                     <span className="hidden sm:inline">
                                         {loading ? 'Syncing...' : 'Refresh'}
@@ -548,12 +619,116 @@ export default function App() {
                     </div>
                 </section>
 
+                {/* Success Notice Banner */}
+                {notice && (
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200 sm:text-sm">
+                        <div className="flex items-center gap-2.5">
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                            <span>{notice}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setNotice('')}
+                            className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                )}
+
+                {/* Analytics Cards */}
+                {analytics.totalReviews > 0 && (
+                    <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        {/* Verdict Breakdown */}
+                        <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 sm:p-5">
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                                    Verdict Breakdown
+                                </h2>
+                                <span className="font-mono text-[11px] text-slate-400">
+                                    {analytics.totalReviews} total
+                                </span>
+                            </div>
+                            <div className="mt-4 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                                {analytics.approvedCount > 0 && (
+                                    <div
+                                        className="h-full bg-emerald-400 transition-all duration-500"
+                                        style={{ width: `${analytics.approvedPct}%` }}
+                                    />
+                                )}
+                                {analytics.changesCount > 0 && (
+                                    <div
+                                        className="h-full bg-rose-400 transition-all duration-500"
+                                        style={{ width: `${analytics.changesPct}%` }}
+                                    />
+                                )}
+                                {analytics.commentedCount > 0 && (
+                                    <div
+                                        className="h-full bg-amber-400 transition-all duration-500"
+                                        style={{ width: `${analytics.commentedPct}%` }}
+                                    />
+                                )}
+                            </div>
+                            <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                                <span className="flex items-center gap-1.5">
+                                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                                    Approved: {analytics.approvedCount} ({analytics.approvedPct}%)
+                                </span>
+                                <span className="flex items-center gap-1.5">
+                                    <span className="h-2 w-2 rounded-full bg-rose-400" />
+                                    Changes: {analytics.changesCount} ({analytics.changesPct}%)
+                                </span>
+                                <span className="flex items-center gap-1.5">
+                                    <span className="h-2 w-2 rounded-full bg-amber-400" />
+                                    Commented: {analytics.commentedCount} ({analytics.commentedPct}%)
+                                </span>
+                            </div>
+                        </div>
+
+                        {/* Repository Activity */}
+                        <div className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4 sm:p-5">
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                                    Reviews by Repository
+                                </h2>
+                                <span className="font-mono text-[11px] text-slate-400">
+                                    Top {analytics.topRepos.length}
+                                </span>
+                            </div>
+                            <div className="mt-3 space-y-2.5">
+                                {analytics.topRepos.map(([repo, count]) => {
+                                    const pct = Math.round((count / analytics.totalReviews) * 100);
+                                    return (
+                                        <div key={repo} className="space-y-1">
+                                            <div className="flex items-center justify-between text-xs">
+                                                <span className="truncate font-mono text-slate-300">
+                                                    {repo}
+                                                </span>
+                                                <span className="ml-2 shrink-0 font-mono text-slate-400">
+                                                    {count} ({pct}%)
+                                                </span>
+                                            </div>
+                                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                                                <div
+                                                    className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-500"
+                                                    style={{ width: `${pct}%` }}
+                                                />
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </section>
+                )}
+
                 {/* Main Workspace Split */}
                 <section className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:gap-6">
                     {/* Left Panel: PR Queue */}
                     <div
-                        className={`flex flex-col overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/60 shadow-2xl shadow-black/20 backdrop-blur-sm lg:col-span-5 xl:col-span-4 ${mobileShowDetail ? 'hidden lg:flex' : 'flex'
-                            }`}
+                        className={`flex flex-col overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/60 shadow-2xl shadow-black/20 backdrop-blur-sm lg:col-span-5 xl:col-span-4 ${
+                            mobileShowDetail ? 'hidden lg:flex' : 'flex'
+                        }`}
                     >
                         <div className="space-y-3 border-b border-slate-800/90 bg-slate-900/80 p-4">
                             <div className="flex items-center justify-between">
@@ -584,10 +759,11 @@ export default function App() {
                                             type="button"
                                             key={filter}
                                             onClick={() => setVerdictFilter(filter)}
-                                            className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all duration-200 ${verdictFilter === filter
+                                            className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all duration-200 ${
+                                                verdictFilter === filter
                                                     ? 'bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-400/50 shadow-sm shadow-indigo-500/20'
                                                     : 'bg-slate-800/60 text-slate-400 hover:bg-slate-800 hover:text-slate-100'
-                                                }`}
+                                            }`}
                                         >
                                             {filter === 'ALL'
                                                 ? 'All'
@@ -639,20 +815,22 @@ export default function App() {
                                             type="button"
                                             key={review.id}
                                             onClick={() => handleSelectReview(review)}
-                                            className={`group relative w-full cursor-pointer p-4 text-left transition-all duration-200 ${active
+                                            className={`group relative w-full cursor-pointer p-4 text-left transition-all duration-200 ${
+                                                active
                                                     ? 'border-l-2 border-l-indigo-400 bg-indigo-500/10'
                                                     : 'border-l-2 border-l-transparent hover:border-l-slate-600 hover:bg-slate-800/60'
-                                                }`}
+                                            }`}
                                         >
                                             <div className="flex items-start justify-between gap-2">
                                                 <span className="truncate font-mono text-[11px] text-slate-400 transition group-hover:text-slate-300">
                                                     {review.repo_name}
                                                 </span>
                                                 <span
-                                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${approved
+                                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                                                        approved
                                                             ? 'bg-emerald-500/10 text-emerald-400 ring-1 ring-emerald-500/20 group-hover:bg-emerald-500/20'
                                                             : 'bg-rose-500/10 text-rose-400 ring-1 ring-rose-500/20 group-hover:bg-rose-500/20'
-                                                        }`}
+                                                    }`}
                                                 >
                                                     {approved ? (
                                                         <CheckCircle2 className="h-3 w-3" />
@@ -689,8 +867,9 @@ export default function App() {
 
                     {/* Right Panel: Review Detail */}
                     <div
-                        className={`flex flex-col overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/60 shadow-2xl shadow-black/20 backdrop-blur-sm lg:col-span-7 xl:col-span-8 ${!mobileShowDetail ? 'hidden lg:flex' : 'flex'
-                            }`}
+                        className={`flex flex-col overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/60 shadow-2xl shadow-black/20 backdrop-blur-sm lg:col-span-7 xl:col-span-8 ${
+                            !mobileShowDetail ? 'hidden lg:flex' : 'flex'
+                        }`}
                     >
                         {!selectedReview ? (
                             <div className="flex min-h-[420px] flex-col items-center justify-center p-8 text-center">
@@ -744,10 +923,11 @@ export default function App() {
 
                                         <div className="flex flex-wrap items-center gap-2">
                                             <span
-                                                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ${isApproved(selectedReview.verdict)
+                                                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ${
+                                                    isApproved(selectedReview.verdict)
                                                         ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
                                                         : 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30'
-                                                    }`}
+                                                }`}
                                             >
                                                 {isApproved(selectedReview.verdict) ? (
                                                     <CheckCircle2 className="h-4 w-4" />
@@ -786,18 +966,39 @@ export default function App() {
                                             </button>
 
                                             {canDeleteReview(selectedReview) ? (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleDeleteReview(selectedReview)}
-                                                    disabled={deletingId === selectedReview.id}
-                                                    title="Delete this review from database"
-                                                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition-all duration-200 hover:-translate-y-0.5 hover:border-rose-500/60 hover:bg-rose-500/20 hover:text-rose-200 active:scale-95 disabled:opacity-50"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                    {deletingId === selectedReview.id
-                                                        ? 'Deleting...'
-                                                        : 'Delete'}
-                                                </button>
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleRereview(selectedReview)}
+                                                        disabled={rereviewingId === selectedReview.id}
+                                                        title="Trigger a fresh AI review on this PR"
+                                                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs font-medium text-indigo-300 transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-500/60 hover:bg-indigo-500/20 hover:text-indigo-200 active:scale-95 disabled:opacity-50"
+                                                    >
+                                                        <RefreshCw
+                                                            className={`h-3.5 w-3.5 ${
+                                                                rereviewingId === selectedReview.id
+                                                                    ? 'animate-spin'
+                                                                    : ''
+                                                            }`}
+                                                        />
+                                                        {rereviewingId === selectedReview.id
+                                                            ? 'Queuing...'
+                                                            : 'Re-review'}
+                                                    </button>
+
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDeleteReview(selectedReview)}
+                                                        disabled={deletingId === selectedReview.id}
+                                                        title="Delete this review from database"
+                                                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition-all duration-200 hover:-translate-y-0.5 hover:border-rose-500/60 hover:bg-rose-500/20 hover:text-rose-200 active:scale-95 disabled:opacity-50"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                        {deletingId === selectedReview.id
+                                                            ? 'Deleting...'
+                                                            : 'Delete'}
+                                                    </button>
+                                                </>
                                             ) : (
                                                 <button
                                                     type="button"
@@ -827,10 +1028,11 @@ export default function App() {
                                         <button
                                             type="button"
                                             onClick={() => setActiveTab('report')}
-                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 ${activeTab === 'report'
+                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 ${
+                                                activeTab === 'report'
                                                     ? 'bg-slate-800 text-white shadow-sm ring-1 ring-slate-700'
                                                     : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
-                                                }`}
+                                            }`}
                                         >
                                             <FileCode2 className="h-3.5 w-3.5" />
                                             AI Review Report
@@ -838,10 +1040,11 @@ export default function App() {
                                         <button
                                             type="button"
                                             onClick={() => setActiveTab('metadata')}
-                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 ${activeTab === 'metadata'
+                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 ${
+                                                activeTab === 'metadata'
                                                     ? 'bg-slate-800 text-white shadow-sm ring-1 ring-slate-700'
                                                     : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
-                                                }`}
+                                            }`}
                                         >
                                             <Terminal className="h-3.5 w-3.5" />
                                             Metadata

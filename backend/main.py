@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
 from ai_reviewer import review_code_diff
-from github_service import get_installation_token, get_pr_diff, post_pr_comment
+from github_service import get_installation_token, get_pr_diff, post_pr_comment, get_repo_installation_id
 from database import SessionLocal, PRReview, init_db
 from auth import router as auth_router, get_current_user, get_optional_user
 
@@ -147,6 +147,42 @@ def delete_review(review_id: int, user: dict = Depends(get_current_user)):
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+    finally:
+        db.close()
+
+
+@app.post("/api/reviews/{review_id}/rereview")
+async def rereview_pr(
+    review_id: int,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(get_current_user),
+):
+    db = SessionLocal()
+    try:
+        record = db.query(PRReview).filter(PRReview.id == review_id).first()
+        if not record:
+            raise HTTPException(status_code=404, detail="Review not found")
+        if not record.repo_name.lower().startswith(f"{user['login'].lower()}/"):
+            raise HTTPException(status_code=403, detail="Not authorized to re-review this PR")
+
+        installation_id = await get_repo_installation_id(record.repo_name)
+        background_tasks.add_task(
+            process_pr_review,
+            installation_id,
+            record.repo_name,
+            record.pr_number,
+            record.pr_title,
+            record.author,
+        )
+        return {
+            "message": f"Re-review queued for {record.repo_name} PR #{record.pr_number}",
+            "repo_name": record.repo_name,
+            "pr_number": record.pr_number,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Re-review failed: {str(e)}")
     finally:
         db.close()
 

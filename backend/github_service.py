@@ -58,3 +58,18 @@ async def post_pr_comment(repo_full_name: str, pr_number: int, body: str, token:
         response = await client.post(url, headers=headers, json={"body": body})
         response.raise_for_status()
         return response.json()
+
+
+async def get_repo_installation_id(repo_full_name: str) -> int:
+    app_jwt = _generate_jwt()
+    url = f"https://api.github.com/repos/{repo_full_name}/installation"
+    headers = {
+        "Authorization": f"Bearer {app_jwt}",
+        "Accept": "application/vnd.github+json",
+    }
+    async with httpx.AsyncClient() as client:
+        response = await client.get(url, headers=headers)
+        response.raise_for_status()
+        return response.json()["id"]
+
+    
